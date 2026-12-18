@@ -29,15 +29,19 @@ jobs:
         shell: powershell
         run: |
           $sshArgs = @(
+            '-N',
             '-o', 'StrictHostKeyChecking=no',
             '-o', 'UserKnownHostsFile=NUL',
-            '-o', 'ServerAliveInterval=30',
+            '-o', 'ServerAliveInterval=15',
+            '-o', 'ExitOnForwardFailure=yes',
             '-o', 'BatchMode=yes',
             '-R', '80:127.0.0.1:8080',
             'nokey@localhost.run'
           )
           Start-Process -FilePath "ssh" -ArgumentList $sshArgs -RedirectStandardOutput "lhr.log" -RedirectStandardError "lhr_err.log" -NoNewWindow
           Start-Sleep -Seconds 8
+          Write-Host "SSH process after launch:"
+          Get-Process ssh -ErrorAction SilentlyContinue | Select-Object Id, StartTime | Format-Table | Out-String | Write-Host
 
       - name: Get URL, Test Public Access, Publish Link
         shell: powershell
@@ -61,6 +65,8 @@ jobs:
           }
           $url = $match.Value
           Write-Host "TUNNEL URL: $url"
+          $sshProcs = Get-Process ssh -ErrorAction SilentlyContinue
+          Write-Host "SSH alive count: $($sshProcs.Count)"
           Start-Sleep -Seconds 3
           $status = 0
           $bodyPreview = ""
@@ -88,6 +94,12 @@ jobs:
             "Response preview:",
             $bodyPreview
           )
+          if ($status -ne 200) {
+            $bodyLines += ""
+            $bodyLines += "SSH process count: $($sshProcs.Count)"
+            $bodyLines += "lhr_err.log:"
+            $bodyLines += (Get-Content "lhr_err.log" -Raw -ErrorAction SilentlyContinue)
+          }
           $body = $bodyLines -join "`n"
           $payload = @{ title = "LIVE Web Remote - Run ${{ github.run_id }}"; body = $body } | ConvertTo-Json
           try {
