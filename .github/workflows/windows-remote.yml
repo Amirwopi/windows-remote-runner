@@ -77,9 +77,9 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/novnc/noVNC/archive/refs/heads/master.zip" -OutFile "novnc.zip"
           Expand-Archive -Path "novnc.zip" -DestinationPath "novnc_extract" -Force
           $dir = Get-ChildItem "novnc_extract" -Directory | Select-Object -First 1
-          Rename-Item -Path $dir.FullName -NewName "novnc" -Force
-          Copy-Item -Recurse -Force "novnc" "novnc_serve"
-          $novnc = Join-Path $env:GITHUB_WORKSPACE "novnc_serve"
+          if (-not $dir) { throw "noVNC archive extraction failed" }
+          $novnc = $dir.FullName
+          if (-not (Test-Path (Join-Path $novnc "vnc.html"))) { throw "vnc.html not found in $novnc" }
           Write-Host "noVNC ready at: $novnc"
           python -m pip install --quiet websockify
           Write-Host "websockify installed"
@@ -88,10 +88,11 @@ jobs:
         shell: powershell
         run: |
           Start-Service -Name tvnserver -ErrorAction SilentlyContinue
-          $novnc = Join-Path $env:GITHUB_WORKSPACE "novnc_serve"
+          $novnc = (Get-ChildItem "novnc_extract" -Directory | Select-Object -First 1).FullName
+          if (-not $novnc) { throw "noVNC directory not found" }
 
           Write-Host "Starting websockify + noVNC on port 6080..."
-          Start-Process -FilePath "python" -ArgumentList "-m websockify --web `"$novnc`" 6080 127.0.0.1:5900" -RedirectStandardOutput "websockify.log" -RedirectStandardError "websockify_err.log" -NoNewWindow
+          Start-Process -FilePath "python" -ArgumentList @('-m','websockify','--web',$novnc,'6080','127.0.0.1:5900') -RedirectStandardOutput "websockify.log" -RedirectStandardError "websockify_err.log" -NoNewWindow
           Start-Sleep -Seconds 5
           $local = Invoke-WebRequest -Uri "http://127.0.0.1:6080/vnc.html" -UseBasicParsing -TimeoutSec 10
           Write-Host "Local noVNC status: $($local.StatusCode)"
