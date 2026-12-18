@@ -13,56 +13,44 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
-      - name: Setup OpenSSH Server & RDP
+      - name: Setup OpenSSH Server
         shell: powershell
         run: |
           Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
           Start-Service sshd
           Set-Service -Name sshd -StartupType 'Automatic'
           
-          # Enable RDP
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          
           $password = "WindowsRunner2026!"
           $username = $env:USERNAME
           $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
           Set-LocalUser -Name "$username" -Password $securePassword
           New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22
+          Write-Host "OpenSSH Server running on port 22 for user: $username"
 
-      - name: Install and Run Cloudflare Tunnel (Tokenless Free Tunnel)
+      - name: Start Pinggy SSH Tunnel (Instant Public SSH)
         shell: powershell
         run: |
-          Write-Host "Downloading Cloudflare Tunnel..."
-          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "cloudflared.exe"
+          Write-Host "Starting Pinggy Tunnel..."
+          # Using ssh client built into Windows to create a reverse tunnel to pinggy.io
+          # Background job running ssh to pinggy.io
+          $job = Start-Job -ScriptBlock {
+            ssh -o StrictHostKeyChecking=no -p 80 -R0:localhost:22 a.pinggy.io
+          }
           
-          Write-Host "Starting Cloudflare Tunnel for SSH (port 22)..."
-          Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url ssh://localhost:22" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
+          Start-Sleep -Seconds 8
           
-          Start-Sleep -Seconds 10
-          Get-Content "tunnel.log", "tunnel_err.log" -ErrorAction SilentlyContinue
-
-      - name: Output Connection Info
-        shell: powershell
-        run: |
-          Start-Sleep -Seconds 5
-          $logs = Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue
+          # Retrieve job output or check connection
           Write-Host "========================================="
-          Write-Host "Cloudflare Tunnel Logs:"
-          Write-Host $logs
+          Write-Host "Pinggy Tunnel initiated. Check job output:"
+          Receive-Job -Job $job
           Write-Host "Username: $env:USERNAME"
           Write-Host "Password: WindowsRunner2026!"
+          Write-Host "To connect, run in your terminal:"
+          Write-Host "ssh $env:USERNAME@a.pinggy.io -p <port from pinggy output>"
           Write-Host "========================================="
 
-      - name: Keep Runner Alive
+      - name: Keep Tunnel Alive
         shell: powershell
         run: |
-          Write-Host "Runner is active. Sleeping..."
-          $elapsed = 0
-          while ($elapsed -lt 21600) {
-            Start-Sleep -Seconds 60
-            $elapsed += 60
-            # Print tunnel logs periodically
-            Get-Content "tunnel_err.log" -ErrorAction SilentlyContinue | Select-Object -Last 5
-          }
+          Write-Host "Keeping runner alive for 6 hours..."
+          Start-Sleep -Seconds 21600
