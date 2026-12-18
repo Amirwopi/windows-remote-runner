@@ -49,17 +49,18 @@ jobs:
             $status = "FAILED: $($_.Exception.Message)"
             Write-Host "TEST FAILED: $status"
           }
-          @"
-### Remote Web URL
-**URL:** $url
-
-**HTTP Test:** $status
-
-**Body Preview:**
-```
-$bodyPreview
-```
-"@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $summary = @(
+            "### Remote Web URL",
+            "**URL:** $url",
+            "",
+            "**HTTP Test:** $status",
+            "",
+            "**Body Preview:**",
+            "```",
+            $bodyPreview,
+            "```"
+          ) -join "`n"
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Keep Alive
         shell: powershell
