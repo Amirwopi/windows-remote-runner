@@ -1,4 +1,4 @@
-name: Windows Web Remote
+name: Windows Web VNC Desktop
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
   issues: write
 
 jobs:
-  web-remote:
+  web-vnc:
     runs-on: windows-latest
     timeout-minutes: 360
     env:
@@ -17,20 +17,89 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Start Python + Cloudflare Tunnel + Keep Alive
+      - name: Install and Configure TightVNC
         shell: powershell
         run: |
-          Write-Host "Starting Python web server..."
-          Start-Process -FilePath "python" -ArgumentList "-u webremote.py" -RedirectStandardOutput "python.log" -RedirectStandardError "python_err.log" -NoNewWindow
+          $tvn = 'C:\Program Files\TightVNC\tvnserver.exe'
+          for ($i = 1; $i -le 3; $i++) {
+            if (Test-Path $tvn) { break }
+            Write-Host "Installing TightVNC (attempt $i)..."
+            choco install tightvnc -y --no-progress
+            if (Test-Path $tvn) { break }
+            Start-Sleep -Seconds 5
+          }
+          if (-not (Test-Path $tvn)) { throw 'TightVNC installation failed' }
+
+          Stop-Service -Name tvnserver -Force -ErrorAction SilentlyContinue
+          $reg = 'HKLM:\SOFTWARE\TightVNC\Server'
+          New-Item -Path $reg -Force | Out-Null
+          $settings = @{
+            RfbPort = 5900
+            AcceptRfbConnections = 1
+            UseVncAuthentication = 1
+            UseControlAuthentication = 0
+            AcceptHttpConnections = 0
+            RemoveWallpaper = 0
+            LoopbackOnly = 1
+            AllowLoopback = 1
+            AlwaysShared = 1
+            UseD3D = 0
+          }
+          foreach ($name in $settings.Keys) {
+            New-ItemProperty -Path $reg -Name $name -Value $settings[$name] -PropertyType DWord -Force | Out-Null
+          }
+
+          # VNC password obfuscated blob for password: Win12345
+          $hex = '1abc49824970bce3'
+          $bytes = [byte[]]::new($hex.Length / 2)
+          for ($i = 0; $i -lt $bytes.Length; $i++) {
+            $bytes[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16)
+          }
+          New-ItemProperty -Path $reg -Name 'Password' -Value $bytes -PropertyType Binary -Force | Out-Null
+
+          Set-Service -Name tvnserver -StartupType Automatic
+          Start-Service -Name tvnserver
           Start-Sleep -Seconds 3
-          $lr = Invoke-WebRequest -Uri "http://127.0.0.1:8080" -UseBasicParsing -TimeoutSec 10
-          Write-Host "Local server status: $($lr.StatusCode)"
+
+          $client = New-Object System.Net.Sockets.TcpClient
+          $client.Connect('127.0.0.1', 5900)
+          $stream = $client.GetStream()
+          $buf = New-Object byte[] 12
+          $read = $stream.Read($buf, 0, 12)
+          $banner = [System.Text.Encoding]::ASCII.GetString($buf, 0, $read)
+          $client.Close()
+          Write-Host "VNC banner: $banner"
+          if ($banner -notmatch 'RFB') { throw 'VNC server is not responding on port 5900' }
+
+      - name: Install noVNC and websockify
+        shell: powershell
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/novnc/noVNC/archive/refs/heads/master.zip" -OutFile "novnc.zip"
+          Expand-Archive -Path "novnc.zip" -DestinationPath "novnc_extract" -Force
+          $dir = Get-ChildItem "novnc_extract" -Directory | Select-Object -First 1
+          Rename-Item -Path $dir.FullName -NewName "novnc" -Force
+          Copy-Item -Recurse -Force "novnc" "novnc_serve"
+          $novnc = Join-Path $env:GITHUB_WORKSPACE "novnc_serve"
+          Write-Host "noVNC ready at: $novnc"
+          python -m pip install --quiet websockify
+          Write-Host "websockify installed"
+
+      - name: Start noVNC + Cloudflare Tunnel + Keep Alive
+        shell: powershell
+        run: |
+          Start-Service -Name tvnserver -ErrorAction SilentlyContinue
+          $novnc = Join-Path $env:GITHUB_WORKSPACE "novnc_serve"
+
+          Write-Host "Starting websockify + noVNC on port 6080..."
+          Start-Process -FilePath "python" -ArgumentList "-m websockify --web `"$novnc`" 6080 127.0.0.1:5900" -RedirectStandardOutput "websockify.log" -RedirectStandardError "websockify_err.log" -NoNewWindow
+          Start-Sleep -Seconds 5
+          $local = Invoke-WebRequest -Uri "http://127.0.0.1:6080/vnc.html" -UseBasicParsing -TimeoutSec 10
+          Write-Host "Local noVNC status: $($local.StatusCode)"
 
           Write-Host "Downloading cloudflared..."
           Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "cloudflared.exe"
-
-          Write-Host "Starting Cloudflare Tunnel..."
-          Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url http://127.0.0.1:8080" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
+          Write-Host "Starting Cloudflare Tunnel on port 6080..."
+          Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url http://127.0.0.1:6080" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
 
           $url = $null
           for ($i = 0; $i -lt 40; $i++) {
@@ -40,21 +109,21 @@ jobs:
             Start-Sleep -Seconds 2
           }
           if (-not $url) {
-            Write-Host "Cloudflare tunnel logs:"
             Get-Content "tunnel_err.log" -ErrorAction SilentlyContinue | Write-Host
-            Write-Error "No trycloudflare URL found"
-            exit 1
+            throw "No trycloudflare URL found"
           }
           Write-Host "TUNNEL URL: $url"
+          $vncUrl = "$url/vnc.html?autoconnect=true&resize=scale&password=Win12345"
+          $plainVncUrl = "$url/vnc.html"
           Start-Sleep -Seconds 3
 
           $status = 0
           $bodyPreview = ""
           for ($attempt = 1; $attempt -le 25; $attempt++) {
             try {
-              $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
+              $resp = Invoke-WebRequest -Uri $vncUrl -UseBasicParsing -TimeoutSec 20
               $status = [int]$resp.StatusCode
-              $bodyPreview = $resp.Content.Substring(0, [Math]::Min(300, $resp.Content.Length))
+              $bodyPreview = $resp.Content.Substring(0, [Math]::Min(200, $resp.Content.Length))
               Write-Host "Attempt $attempt - HTTP $status"
               if ($status -eq 200) { break }
             } catch {
@@ -64,28 +133,35 @@ jobs:
           }
 
           $cfAlive = (Get-Process cloudflared -ErrorAction SilentlyContinue | Measure-Object).Count
-          $pyAlive = (Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count
-          Write-Host "cloudflared alive: $cfAlive, python alive: $pyAlive"
+          $sockAlive = (Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count
+          $vncAlive = (Get-Process tvnserver -ErrorAction SilentlyContinue | Measure-Object).Count
+          Write-Host "cloudflared alive: $cfAlive, python alive: $sockAlive, tvnserver alive: $vncAlive"
 
           $testResult = if ($status -eq 200) { "SUCCESS - HTTP 200" } else { "FAILED - $status" }
           Write-Host "TEST RESULT: $testResult"
           $bodyLines = @(
-            "Live Windows Web Remote URL:",
+            "Web VNC Desktop URL (auto-connect with password):",
             "",
-            $url,
+            $vncUrl,
+            "",
+            "Plain URL:",
+            $plainVncUrl,
+            "",
+            "Password: Win12345",
             "",
             "HTTP Test: $testResult",
             "",
-            "Response preview:",
+            "Preview:",
             $bodyPreview
           )
           if ($status -ne 200) {
             $bodyLines += ""
-            $bodyLines += "cloudflared alive: $cfAlive, python alive: $pyAlive"
+            $bodyLines += "cloudflared alive: $cfAlive, python alive: $sockAlive, tvnserver alive: $vncAlive"
             $bodyLines += (Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue)
+            $bodyLines += (Get-Content "websockify_err.log" -Raw -ErrorAction SilentlyContinue)
           }
           $body = $bodyLines -join "`n"
-          $payload = @{ title = "LIVE Web Remote - Run ${{ github.run_id }}"; body = $body } | ConvertTo-Json
+          $payload = @{ title = "LIVE Web VNC Desktop - Run ${{ github.run_id }}"; body = $body } | ConvertTo-Json
           try {
             $issue = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/${{ github.repository }}/issues" -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" } -Body $payload -ContentType "application/json"
             Write-Host "Issue created: $($issue.html_url)"
@@ -100,7 +176,8 @@ jobs:
             Start-Sleep -Seconds 60
             if ($min % 5 -eq 0) {
               $cf = (Get-Process cloudflared -ErrorAction SilentlyContinue | Measure-Object).Count
-              $py = (Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count
-              Write-Host "Alive check - minute $min - cloudflared: $cf, python: $py"
+              $sock = (Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count
+              $vnc = (Get-Process tvnserver -ErrorAction SilentlyContinue | Measure-Object).Count
+              Write-Host "Alive check - minute $min - cloudflared: $cf, python: $sock, tvnserver: $vnc"
             }
           }
