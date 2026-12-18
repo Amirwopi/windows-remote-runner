@@ -14,21 +14,52 @@ jobs:
       - name: Start Python Web Remote Server
         shell: powershell
         run: |
-          Start-Process -FilePath "python" -ArgumentList "webremote.py" -NoNewWindow
+          Start-Process -FilePath "python" -ArgumentList "-u webremote.py" -RedirectStandardOutput "python.log" -RedirectStandardError "python_err.log" -NoNewWindow
           Start-Sleep -Seconds 3
+          $test = Invoke-WebRequest -Uri "http://localhost:8080" -UseBasicParsing -TimeoutSec 10
+          Write-Host "Local server status: $($test.StatusCode)"
 
       - name: Start Cloudflare Tunnel
         shell: powershell
         run: |
           Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "cloudflared.exe"
           Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url http://localhost:8080" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
-          Start-Sleep -Seconds 8
+          Start-Sleep -Seconds 10
 
-      - name: Output Tunnel URL
+      - name: Output and Test Tunnel URL
         shell: powershell
         run: |
-          Start-Sleep -Seconds 5
-          Get-Content "tunnel_err.log" -ErrorAction SilentlyContinue
+          $logs = Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue
+          Write-Host $logs
+          $match = [regex]::Match($logs, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
+          if (-not $match.Success) {
+            Write-Error "No trycloudflare URL found in tunnel logs!"
+            exit 1
+          }
+          $url = $match.Value
+          Write-Host "TUNNEL URL: $url"
+          $status = "UNKNOWN"
+          $bodyPreview = ""
+          try {
+            $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 30
+            $status = $resp.StatusCode
+            $bodyPreview = $resp.Content.Substring(0, [Math]::Min(200, $resp.Content.Length))
+            Write-Host "TEST SUCCESS: HTTP $status"
+          } catch {
+            $status = "FAILED: $($_.Exception.Message)"
+            Write-Host "TEST FAILED: $status"
+          }
+          @"
+### Remote Web URL
+**URL:** $url
+
+**HTTP Test:** $status
+
+**Body Preview:**
+```
+$bodyPreview
+```
+"@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Keep Alive
         shell: powershell
