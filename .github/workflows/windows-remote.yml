@@ -13,39 +13,56 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
-      - name: Setup OpenSSH Server
+      - name: Setup OpenSSH Server & RDP
         shell: powershell
         run: |
           Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
           Start-Service sshd
           Set-Service -Name sshd -StartupType 'Automatic'
+          
+          # Enable RDP
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          
           $password = "WindowsRunner2026!"
           $username = $env:USERNAME
           $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
           Set-LocalUser -Name "$username" -Password $securePassword
           New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22
 
-      - name: Start Ngrok Tunnel
+      - name: Install and Run Cloudflare Tunnel (Tokenless Free Tunnel)
         shell: powershell
         run: |
-          Invoke-WebRequest -Uri "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip" -OutFile "ngrok.zip"
-          Expand-Archive -Path "ngrok.zip" -DestinationPath "."
-          $ngrokToken = "${{ secrets.NGROK_AUTHTOKEN }}"
-          if (-not [string]::IsNullOrEmpty($ngrokToken)) {
-            .\ngrok.exe config add-authtoken $ngrokToken
-          }
-          Start-Process -FilePath ".\ngrok.exe" -ArgumentList "tcp 22" -NoNewWindow
-          Start-Sleep -Seconds 6
-          $response = Invoke-RestMethod -Uri "http://127.0.0.1:4040/api/tunnels"
-          $publicUrl = $response.tunnels[0].public_url
-          $hostPort = $publicUrl -replace 'tcp://', ''
+          Write-Host "Downloading Cloudflare Tunnel..."
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "cloudflared.exe"
+          
+          Write-Host "Starting Cloudflare Tunnel for SSH (port 22)..."
+          Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url ssh://localhost:22" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
+          
+          Start-Sleep -Seconds 10
+          Get-Content "tunnel.log", "tunnel_err.log" -ErrorAction SilentlyContinue
+
+      - name: Output Connection Info
+        shell: powershell
+        run: |
+          Start-Sleep -Seconds 5
+          $logs = Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue
           Write-Host "========================================="
-          Write-Host "SSH Command: ssh runneradmin@$hostPort"
+          Write-Host "Cloudflare Tunnel Logs:"
+          Write-Host $logs
+          Write-Host "Username: $env:USERNAME"
           Write-Host "Password: WindowsRunner2026!"
           Write-Host "========================================="
 
       - name: Keep Runner Alive
         shell: powershell
         run: |
-          Write-Host "Runner is active. Sleeping for 360 minutes..."
-          Start-Sleep -Seconds 21600
+          Write-Host "Runner is active. Sleeping..."
+          $elapsed = 0
+          while ($elapsed -lt 21600) {
+            Start-Sleep -Seconds 60
+            $elapsed += 60
+            # Print tunnel logs periodically
+            Get-Content "tunnel_err.log" -ErrorAction SilentlyContinue | Select-Object -Last 5
+          }
