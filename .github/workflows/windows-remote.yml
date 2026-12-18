@@ -29,14 +29,15 @@ jobs:
         shell: powershell
         run: |
           $sshArgs = @(
-            '-N',
+            '-T',
             '-o', 'StrictHostKeyChecking=no',
             '-o', 'UserKnownHostsFile=NUL',
             '-o', 'ServerAliveInterval=15',
             '-o', 'ExitOnForwardFailure=yes',
             '-o', 'BatchMode=yes',
             '-R', '80:127.0.0.1:8080',
-            'nokey@localhost.run'
+            'nokey@localhost.run',
+            'sleep 3600'
           )
           Start-Process -FilePath "ssh" -ArgumentList $sshArgs -RedirectStandardOutput "lhr.log" -RedirectStandardError "lhr_err.log" -NoNewWindow
           Start-Sleep -Seconds 8
@@ -46,6 +47,13 @@ jobs:
       - name: Get URL, Test Public Access, Publish Link
         shell: powershell
         run: |
+          Write-Host "Python process count: $((Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count)"
+          try {
+            $lr = Invoke-WebRequest -Uri "http://127.0.0.1:8080" -UseBasicParsing -TimeoutSec 5
+            Write-Host "Local server check: $($lr.StatusCode)"
+          } catch {
+            Write-Host "Local server check FAILED: $($_.Exception.Message)"
+          }
           $match = $null
           for ($i = 0; $i -lt 20; $i++) {
             $out = Get-Content "lhr.log" -Raw -ErrorAction SilentlyContinue
