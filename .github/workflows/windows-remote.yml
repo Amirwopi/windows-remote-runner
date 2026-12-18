@@ -3,10 +3,16 @@ name: Windows Web Remote
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   web-remote:
     runs-on: windows-latest
     timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -24,55 +30,64 @@ jobs:
         run: |
           Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "cloudflared.exe"
           Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url http://localhost:8080" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
-          Start-Sleep -Seconds 10
+          Start-Sleep -Seconds 8
 
-      - name: Output and Test Tunnel URL
+      - name: Get URL, Test Public Access, Publish Link
         shell: powershell
         run: |
-          $logs = Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue
-          Write-Host "=== tunnel_err.log ==="
-          Write-Host $logs
-          Write-Host "=== python_err.log ==="
-          Get-Content "python_err.log" -ErrorAction SilentlyContinue | Write-Host
-          $match = [regex]::Match($logs, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
-          $retries = 0
-          while (-not $match.Success -and $retries -lt 15) {
-            Start-Sleep -Seconds 2
+          $match = $null
+          for ($i = 0; $i -lt 20; $i++) {
             $logs = Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue
             $match = [regex]::Match($logs, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
-            $retries++
+            if ($match.Success) { break }
+            Start-Sleep -Seconds 2
           }
-          if (-not $match.Success) {
-            Write-Error "No trycloudflare URL found in tunnel logs!"
+          if (-not $match -or -not $match.Success) {
+            Write-Host "=== tunnel_err.log ==="
+            Write-Host (Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue)
+            Write-Error "No trycloudflare URL found"
             exit 1
           }
           $url = $match.Value
           Write-Host "TUNNEL URL: $url"
-          $status = "UNKNOWN"
+          $status = 0
           $bodyPreview = ""
-          try {
-            $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 30
-            $status = "$($resp.StatusCode)"
-            $bodyPreview = $resp.Content.Substring(0, [Math]::Min(200, $resp.Content.Length))
-            Write-Host "TEST SUCCESS: HTTP $status"
-          } catch {
-            $status = "FAILED: $($_.Exception.Message)"
-            Write-Host "TEST FAILED: $status"
+          for ($attempt = 1; $attempt -le 20; $attempt++) {
+            try {
+              $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
+              $status = [int]$resp.StatusCode
+              $bodyPreview = $resp.Content.Substring(0, [Math]::Min(200, $resp.Content.Length))
+              Write-Host "Attempt $attempt - HTTP $status"
+              if ($status -eq 200) { break }
+            } catch {
+              Write-Host "Attempt $attempt - FAILED: $($_.Exception.Message)"
+            }
+            Start-Sleep -Seconds 3
           }
-          $summary = @(
-            "### Remote Web URL",
-            "**URL:** $url",
+          $testResult = if ($status -eq 200) { "SUCCESS - HTTP 200" } else { "FAILED - status $status" }
+          Write-Host "TEST RESULT: $testResult"
+          $bodyLines = @(
+            "Live Windows Web Remote URL:",
             "",
-            "**HTTP Test:** $status",
+            $url,
             "",
-            "**Body Preview:**",
-            '```',
-            $bodyPreview,
-            '```'
-          ) -join "`n"
-          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            "HTTP Test: $testResult",
+            "",
+            "Response preview:",
+            $bodyPreview
+          )
+          $body = $bodyLines -join "`n"
+          $payload = @{ title = "LIVE Web Remote - Run ${{ github.run_id }}"; body = $body } | ConvertTo-Json
+          try {
+            $issue = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/${{ github.repository }}/issues" -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" } -Body $payload -ContentType "application/json"
+            Write-Host "Issue created: $($issue.html_url)"
+          } catch {
+            Write-Host "Failed to create issue: $($_.Exception.Message)"
+          }
+          if ($status -ne 200) { exit 1 }
 
       - name: Keep Alive
         shell: powershell
         run: |
+          Write-Host "Tunnel alive for 360 minutes."
           Start-Sleep -Seconds 21600
