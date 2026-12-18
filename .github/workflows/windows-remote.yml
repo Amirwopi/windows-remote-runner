@@ -1,66 +1,36 @@
-name: Windows Web Remote IDE
+name: Windows Web Remote
 
 on:
   workflow_dispatch:
-    inputs:
-      duration:
-        description: "Duration in minutes"
-        default: '360'
-        required: false
 
 jobs:
-  windows-web-ide:
+  web-remote:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download VS Code CLI
+      - name: Start Python Web Remote Server
         shell: powershell
         run: |
-          Write-Host "Downloading VS Code CLI..."
-          Invoke-WebRequest -Uri "https://update.code.visualstudio.com/latest/win32-x64-cli/stable" -OutFile "vscode-cli.zip"
-          Expand-Archive -Path "vscode-cli.zip" -DestinationPath "."
-          Write-Host "VS Code CLI downloaded successfully."
+          Start-Process -FilePath "python" -ArgumentList "webremote.py" -NoNewWindow
+          Start-Sleep -Seconds 3
 
-      - name: Start VS Code Web Server
+      - name: Start Cloudflare Tunnel
         shell: powershell
         run: |
-          Write-Host "Starting VS Code Web Server on port 8080..."
-          Start-Process -FilePath ".\code.exe" -ArgumentList "serve-web --without-connection-token --port 8080 --accept-server-license-terms" -NoNewWindow
-          Start-Sleep -Seconds 5
-
-      - name: Start Cloudflare Web Tunnel
-        shell: powershell
-        run: |
-          Write-Host "Downloading Cloudflare Tunnel..."
           Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "cloudflared.exe"
-          
-          Write-Host "Starting Cloudflare Tunnel for port 8080..."
           Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url http://localhost:8080" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
-          
-          Start-Sleep -Seconds 10
+          Start-Sleep -Seconds 8
+
+      - name: Output Tunnel URL
+        shell: powershell
+        run: |
+          Start-Sleep -Seconds 5
           Get-Content "tunnel_err.log" -ErrorAction SilentlyContinue
 
-      - name: Output Web URL
+      - name: Keep Alive
         shell: powershell
         run: |
-          Start-Sleep -Seconds 5
-          $logs = Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue
-          Write-Host "========================================="
-          Write-Host "YOUR WEB REMOTE ENVIRONMENT IS READY!"
-          Write-Host "Look for the *.trycloudflare.com URL in the logs below:"
-          Write-Host $logs
-          Write-Host "========================================="
-
-      - name: Keep Tunnel Alive
-        shell: powershell
-        run: |
-          Write-Host "Web IDE active. Sleeping for 6 hours..."
-          $elapsed = 0
-          while ($elapsed -lt 21600) {
-            Start-Sleep -Seconds 60
-            $elapsed += 60
-            Get-Content "tunnel_err.log" -ErrorAction SilentlyContinue | Select-Object -Last 5
-          }
+          Start-Sleep -Seconds 21600
