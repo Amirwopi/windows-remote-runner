@@ -22,7 +22,7 @@ jobs:
         run: |
           Start-Process -FilePath "python" -ArgumentList "-u webremote.py" -RedirectStandardOutput "python.log" -RedirectStandardError "python_err.log" -NoNewWindow
           Start-Sleep -Seconds 3
-          $test = Invoke-WebRequest -Uri "http://localhost:8080" -UseBasicParsing -TimeoutSec 10
+          $test = Invoke-WebRequest -Uri "http://127.0.0.1:8080" -UseBasicParsing -TimeoutSec 10
           Write-Host "Local server status: $($test.StatusCode)"
 
       - name: Start localhost.run SSH Tunnel
@@ -33,7 +33,7 @@ jobs:
             '-o', 'UserKnownHostsFile=NUL',
             '-o', 'ServerAliveInterval=30',
             '-o', 'BatchMode=yes',
-            '-R', '80:localhost:8080',
+            '-R', '80:127.0.0.1:8080',
             'nokey@localhost.run'
           )
           Start-Process -FilePath "ssh" -ArgumentList $sshArgs -RedirectStandardOutput "lhr.log" -RedirectStandardError "lhr_err.log" -NoNewWindow
