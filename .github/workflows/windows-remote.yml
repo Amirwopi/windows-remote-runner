@@ -17,68 +17,40 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Start Python Web Remote Server
+      - name: Start Python + Cloudflare Tunnel + Keep Alive
         shell: powershell
         run: |
+          Write-Host "Starting Python web server..."
           Start-Process -FilePath "python" -ArgumentList "-u webremote.py" -RedirectStandardOutput "python.log" -RedirectStandardError "python_err.log" -NoNewWindow
           Start-Sleep -Seconds 3
-          $test = Invoke-WebRequest -Uri "http://127.0.0.1:8080" -UseBasicParsing -TimeoutSec 10
-          Write-Host "Local server status: $($test.StatusCode)"
+          $lr = Invoke-WebRequest -Uri "http://127.0.0.1:8080" -UseBasicParsing -TimeoutSec 10
+          Write-Host "Local server status: $($lr.StatusCode)"
 
-      - name: Start localhost.run SSH Tunnel
-        shell: powershell
-        run: |
-          $sshArgs = @(
-            '-T',
-            '-o', 'StrictHostKeyChecking=no',
-            '-o', 'UserKnownHostsFile=NUL',
-            '-o', 'ServerAliveInterval=15',
-            '-o', 'ExitOnForwardFailure=yes',
-            '-o', 'BatchMode=yes',
-            '-R', '80:127.0.0.1:8080',
-            'nokey@localhost.run',
-            'sleep 3600'
-          )
-          Start-Process -FilePath "ssh" -ArgumentList $sshArgs -RedirectStandardOutput "lhr.log" -RedirectStandardError "lhr_err.log" -NoNewWindow
-          Start-Sleep -Seconds 8
-          Write-Host "SSH process after launch:"
-          Get-Process ssh -ErrorAction SilentlyContinue | Select-Object Id, StartTime | Format-Table | Out-String | Write-Host
+          Write-Host "Downloading cloudflared..."
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "cloudflared.exe"
 
-      - name: Get URL, Test Public Access, Publish Link
-        shell: powershell
-        run: |
-          Write-Host "Python process count: $((Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count)"
-          try {
-            $lr = Invoke-WebRequest -Uri "http://127.0.0.1:8080" -UseBasicParsing -TimeoutSec 5
-            Write-Host "Local server check: $($lr.StatusCode)"
-          } catch {
-            Write-Host "Local server check FAILED: $($_.Exception.Message)"
-          }
-          $match = $null
-          for ($i = 0; $i -lt 20; $i++) {
-            $out = Get-Content "lhr.log" -Raw -ErrorAction SilentlyContinue
-            $err = Get-Content "lhr_err.log" -Raw -ErrorAction SilentlyContinue
-            $combined = "$out`n$err"
-            $match = [regex]::Match($combined, 'https://[a-zA-Z0-9.-]+\.lhr\.life')
-            if ($match.Success) { break }
+          Write-Host "Starting Cloudflare Tunnel..."
+          Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url http://127.0.0.1:8080" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
+
+          $url = $null
+          for ($i = 0; $i -lt 40; $i++) {
+            $logs = (Get-Content "tunnel.log" -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue)
+            $match = [regex]::Match($logs, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
+            if ($match.Success) { $url = $match.Value; break }
             Start-Sleep -Seconds 2
           }
-          if (-not $match -or -not $match.Success) {
-            Write-Host "=== lhr.log ==="
-            Write-Host (Get-Content "lhr.log" -Raw -ErrorAction SilentlyContinue)
-            Write-Host "=== lhr_err.log ==="
-            Write-Host (Get-Content "lhr_err.log" -Raw -ErrorAction SilentlyContinue)
-            Write-Error "No lhr.life URL found"
+          if (-not $url) {
+            Write-Host "Cloudflare tunnel logs:"
+            Get-Content "tunnel_err.log" -ErrorAction SilentlyContinue | Write-Host
+            Write-Error "No trycloudflare URL found"
             exit 1
           }
-          $url = $match.Value
           Write-Host "TUNNEL URL: $url"
-          $sshProcs = Get-Process ssh -ErrorAction SilentlyContinue
-          Write-Host "SSH alive count: $($sshProcs.Count)"
           Start-Sleep -Seconds 3
+
           $status = 0
           $bodyPreview = ""
-          for ($attempt = 1; $attempt -le 15; $attempt++) {
+          for ($attempt = 1; $attempt -le 25; $attempt++) {
             try {
               $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
               $status = [int]$resp.StatusCode
@@ -90,7 +62,12 @@ jobs:
             }
             Start-Sleep -Seconds 3
           }
-          $testResult = if ($status -eq 200) { "SUCCESS - HTTP 200" } else { "FAILED - status $status" }
+
+          $cfAlive = (Get-Process cloudflared -ErrorAction SilentlyContinue | Measure-Object).Count
+          $pyAlive = (Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count
+          Write-Host "cloudflared alive: $cfAlive, python alive: $pyAlive"
+
+          $testResult = if ($status -eq 200) { "SUCCESS - HTTP 200" } else { "FAILED - $status" }
           Write-Host "TEST RESULT: $testResult"
           $bodyLines = @(
             "Live Windows Web Remote URL:",
@@ -104,9 +81,8 @@ jobs:
           )
           if ($status -ne 200) {
             $bodyLines += ""
-            $bodyLines += "SSH process count: $($sshProcs.Count)"
-            $bodyLines += "lhr_err.log:"
-            $bodyLines += (Get-Content "lhr_err.log" -Raw -ErrorAction SilentlyContinue)
+            $bodyLines += "cloudflared alive: $cfAlive, python alive: $pyAlive"
+            $bodyLines += (Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue)
           }
           $body = $bodyLines -join "`n"
           $payload = @{ title = "LIVE Web Remote - Run ${{ github.run_id }}"; body = $body } | ConvertTo-Json
@@ -116,10 +92,15 @@ jobs:
           } catch {
             Write-Host "Failed to create issue: $($_.Exception.Message)"
           }
+
           if ($status -ne 200) { exit 1 }
 
-      - name: Keep Alive
-        shell: powershell
-        run: |
-          Write-Host "Tunnel alive for 360 minutes."
-          Start-Sleep -Seconds 21600
+          Write-Host "Keeping session alive..."
+          for ($min = 1; $min -le 350; $min++) {
+            Start-Sleep -Seconds 60
+            if ($min % 5 -eq 0) {
+              $cf = (Get-Process cloudflared -ErrorAction SilentlyContinue | Measure-Object).Count
+              $py = (Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count
+              Write-Host "Alive check - minute $min - cloudflared: $cf, python: $py"
+            }
+          }
