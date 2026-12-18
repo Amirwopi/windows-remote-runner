@@ -25,11 +25,18 @@ jobs:
           $test = Invoke-WebRequest -Uri "http://localhost:8080" -UseBasicParsing -TimeoutSec 10
           Write-Host "Local server status: $($test.StatusCode)"
 
-      - name: Start Cloudflare Tunnel
+      - name: Start localhost.run SSH Tunnel
         shell: powershell
         run: |
-          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "cloudflared.exe"
-          Start-Process -FilePath ".\cloudflared.exe" -ArgumentList "tunnel --url http://localhost:8080" -RedirectStandardOutput "tunnel.log" -RedirectStandardError "tunnel_err.log" -NoNewWindow
+          $sshArgs = @(
+            '-o', 'StrictHostKeyChecking=no',
+            '-o', 'UserKnownHostsFile=NUL',
+            '-o', 'ServerAliveInterval=30',
+            '-o', 'BatchMode=yes',
+            '-R', '80:localhost:8080',
+            'nokey@localhost.run'
+          )
+          Start-Process -FilePath "ssh" -ArgumentList $sshArgs -RedirectStandardOutput "lhr.log" -RedirectStandardError "lhr_err.log" -NoNewWindow
           Start-Sleep -Seconds 8
 
       - name: Get URL, Test Public Access, Publish Link
@@ -37,26 +44,31 @@ jobs:
         run: |
           $match = $null
           for ($i = 0; $i -lt 20; $i++) {
-            $logs = Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue
-            $match = [regex]::Match($logs, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com')
+            $out = Get-Content "lhr.log" -Raw -ErrorAction SilentlyContinue
+            $err = Get-Content "lhr_err.log" -Raw -ErrorAction SilentlyContinue
+            $combined = "$out`n$err"
+            $match = [regex]::Match($combined, 'https://[a-zA-Z0-9-]+\.lhr\.life')
             if ($match.Success) { break }
             Start-Sleep -Seconds 2
           }
           if (-not $match -or -not $match.Success) {
-            Write-Host "=== tunnel_err.log ==="
-            Write-Host (Get-Content "tunnel_err.log" -Raw -ErrorAction SilentlyContinue)
-            Write-Error "No trycloudflare URL found"
+            Write-Host "=== lhr.log ==="
+            Write-Host (Get-Content "lhr.log" -Raw -ErrorAction SilentlyContinue)
+            Write-Host "=== lhr_err.log ==="
+            Write-Host (Get-Content "lhr_err.log" -Raw -ErrorAction SilentlyContinue)
+            Write-Error "No lhr.life URL found"
             exit 1
           }
           $url = $match.Value
           Write-Host "TUNNEL URL: $url"
+          Start-Sleep -Seconds 3
           $status = 0
           $bodyPreview = ""
-          for ($attempt = 1; $attempt -le 20; $attempt++) {
+          for ($attempt = 1; $attempt -le 15; $attempt++) {
             try {
               $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
               $status = [int]$resp.StatusCode
-              $bodyPreview = $resp.Content.Substring(0, [Math]::Min(200, $resp.Content.Length))
+              $bodyPreview = $resp.Content.Substring(0, [Math]::Min(300, $resp.Content.Length))
               Write-Host "Attempt $attempt - HTTP $status"
               if ($status -eq 200) { break }
             } catch {
