@@ -47,7 +47,7 @@ jobs:
             $out = Get-Content "lhr.log" -Raw -ErrorAction SilentlyContinue
             $err = Get-Content "lhr_err.log" -Raw -ErrorAction SilentlyContinue
             $combined = "$out`n$err"
-            $match = [regex]::Match($combined, 'https://[a-zA-Z0-9-]+\.lhr\.life')
+            $match = [regex]::Match($combined, 'https://[a-zA-Z0-9.-]+\.lhr\.life')
             if ($match.Success) { break }
             Start-Sleep -Seconds 2
           }
